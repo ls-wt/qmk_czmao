@@ -9,7 +9,7 @@
 //  │             │ NumLock + 3      │ 停止（两个宏都停）        │
 //  │             │                  │ 每 15~20 次挪一步，左右交替  │
 //  ├─────────────┼──────────────────┼──────────────────────────┤
-//  │  2 号宏     │ NumLock + 8      │ 攻击键 F，CD 0.5 秒      │
+//  │  2 号宏     │ NumLock + 8      │ 攻击键 F，CD 1 秒        │
 //  │             │ NumLock + 8      │ 再按一次停止              │
 //  └─────────────┴──────────────────┴──────────────────────────┘
 //
@@ -38,16 +38,6 @@ static uint32_t rand_range(uint32_t a, uint32_t b) {
     return a + (rnd16() % (b - a + 1));
 }
 
-/* 正向偏置随机：取值落在 [a,b]，但更偏向大的一侧（约 2/3 处）
-   用于"宁晚不早"的施法延迟，避免在 CD 没好时提前按下 */
-static uint32_t rand_skew_high(uint32_t a, uint32_t b) {
-    uint32_t span = b - a;
-    if (span == 0) return a;
-    uint32_t u1 = rnd16() % (span + 1);
-    uint32_t u2 = rnd16() % (span + 1);
-    return a + (u1 > u2 ? u1 : u2);
-}
-
 /* ===================== 阶段 ===================== */
 typedef enum {
     PH_WAIT = 0,   // 等下次施法
@@ -62,14 +52,16 @@ typedef struct {
     bool     on;
     uint16_t key;            // 攻击键
     uint32_t cd;             // 技能 CD
-    uint32_t extra_min;      // CD 后延迟
-    uint32_t extra_max;
+    uint8_t  fast_prob;      // "快反应"占比(%)
+    uint32_t fast_min;       // 快反应延迟区间
+    uint32_t fast_max;
+    uint32_t slow_min;       // 慢反应延迟区间
+    uint32_t slow_max;
     uint32_t press_min;      // 按下时长
     uint32_t press_max;
     uint8_t  skip_prob;      // 漏一拍概率
     uint32_t skip_min;       // 漏拍时额外等待
     uint32_t skip_max;
-    bool     skew_high;      // true = 延迟偏向大的一侧（宁晚不早）
     uint8_t  long_tail_prob; // 偶尔慢半拍的概率(%)
     uint32_t long_tail_min;
     uint32_t long_tail_max;
@@ -94,10 +86,11 @@ typedef struct {
 static macro_t m1 = {
     .key = KC_C,
     .cd = 2000,                              // 技能 CD 2 秒
-    .extra_min = 100, .extra_max = 300,      // 总间隔 2.1~2.3 秒
+    .fast_prob = 80,                         // 80% 快反应
+    .fast_min = 100, .fast_max = 200,        //   快：CD 后 100~200ms
+    .slow_min = 200, .slow_max = 600,        //   慢：200~600ms
     .press_min = 120, .press_max = 320,
     .skip_prob = 4, .skip_min = 1200, .skip_max = 2600,
-    .skew_high = true,                       // 延迟偏大，宁晚不早
     .long_tail_prob = 5,                     // 5% 概率慢半拍
     .long_tail_min = 200, .long_tail_max = 500,
     .use_move = true,
@@ -105,14 +98,15 @@ static macro_t m1 = {
     .move_ms_min = 60, .move_ms_max = 105,        // 原 40~70 的 1.5 倍
 };
 
-/* ---- 2 号宏：F / 0.5 秒 CD / 不挪步 ---- */
+/* ---- 2 号宏：F / 1 秒 CD / 不挪步 ---- */
 static macro_t m2 = {
     .key = KC_F,
-    .cd = 500,
-    .extra_min = 30,  .extra_max = 110,
+    .cd = 1000,
+    .fast_prob = 80,                         // 80% 快反应
+    .fast_min = 50,  .fast_max = 150,        //   快：50~150ms
+    .slow_min = 150, .slow_max = 500,        //   慢：150~500ms
     .press_min = 40,  .press_max = 90,
     .skip_prob = 3, .skip_min = 200, .skip_max = 500,
-    .skew_high = false,
     .use_move = false,
 };
 
@@ -173,9 +167,15 @@ static void m_stop(macro_t *m) {
 }
 
 static void m_schedule(macro_t *m) {
-    uint32_t base  = m->press_start + m->cd;
-    uint32_t delay = m->skew_high ? rand_skew_high(m->extra_min, m->extra_max)
-                                  : rand_range(m->extra_min, m->extra_max);
+    uint32_t base = m->press_start + m->cd;
+    uint32_t delay;
+
+    /* 双峰：大多数时候是"快反应"，少数是"慢反应" */
+    if ((rnd16() % 100) < m->fast_prob) {
+        delay = rand_range(m->fast_min, m->fast_max);
+    } else {
+        delay = rand_range(m->slow_min, m->slow_max);
+    }
 
     if ((rnd16() % 100) < m->skip_prob) {
         delay += rand_range(m->skip_min, m->skip_max);
