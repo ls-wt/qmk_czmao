@@ -99,7 +99,7 @@ static macro_t m1 = {
     .long_tail_min = 200, .long_tail_max = 500,
     .use_move = true,
     .move_every_min = 15, .move_every_max = 20,   // 每 15~20 次挪一次
-    .move_ms_min = 120, .move_ms_max = 210,
+    .move_ms_min = 60, .move_ms_max = 105,
 };
 
 /* ---- 2 号宏：F / 1 秒 CD / 每 45~60 分钟挪一步 ---- */
@@ -113,8 +113,8 @@ static macro_t m2 = {
     .skip_prob = 3, .skip_min = 200, .skip_max = 500,
     .use_move = true,
     .move_by_time = true,
-    .move_time_min_s = 2700, .move_time_max_s = 3600,  // 45~60 分钟挪一次
-    .move_ms_min = 120, .move_ms_max = 210,   // 与 1 号宏同幅度
+    .move_time_min_s = 1800, .move_time_max_s = 2700,  // 30~45 分钟挪一次
+    .move_ms_min = 75, .move_ms_max = 131,   // 1.25 倍于 1 号宏
 };
 
 /* ===================== 全局 ===================== */
