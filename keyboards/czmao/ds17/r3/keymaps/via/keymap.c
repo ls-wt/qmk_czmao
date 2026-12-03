@@ -66,6 +66,9 @@ typedef struct {
     uint32_t long_tail_min;
     uint32_t long_tail_max;
     bool     use_move;       // 是否插入挪步
+    bool     move_by_time;   // true = 按时间触发，false = 按施法次数
+    uint32_t move_time_min_s; // 时间模式下两次挪步的间隔（秒）
+    uint32_t move_time_max_s;
     uint16_t move_every_min; // 每多少下挪一次
     uint16_t move_every_max;
     uint32_t move_ms_min;    // 单方向挪步时长
@@ -77,6 +80,7 @@ typedef struct {
     uint32_t press_start;
     uint16_t count;
     uint16_t move_target;
+    uint32_t next_move_at;   // 时间模式：下次挪步的时刻
     uint32_t move_ms;
     uint16_t mv1;
     uint16_t mv2;
@@ -95,10 +99,10 @@ static macro_t m1 = {
     .long_tail_min = 200, .long_tail_max = 500,
     .use_move = true,
     .move_every_min = 15, .move_every_max = 20,   // 每 15~20 次挪一次
-    .move_ms_min = 60, .move_ms_max = 105,        // 原 40~70 的 1.5 倍
+    .move_ms_min = 120, .move_ms_max = 210,
 };
 
-/* ---- 2 号宏：F / 1 秒 CD / 不挪步 ---- */
+/* ---- 2 号宏：F / 1 秒 CD / 每 45~60 分钟挪一步 ---- */
 static macro_t m2 = {
     .key = KC_F,
     .cd = 1000,
@@ -107,7 +111,10 @@ static macro_t m2 = {
     .slow_min = 150, .slow_max = 500,        //   慢：150~500ms
     .press_min = 40,  .press_max = 90,
     .skip_prob = 3, .skip_min = 200, .skip_max = 500,
-    .use_move = false,
+    .use_move = true,
+    .move_by_time = true,
+    .move_time_min_s = 2700, .move_time_max_s = 3600,  // 45~60 分钟挪一次
+    .move_ms_min = 120, .move_ms_max = 210,   // 与 1 号宏同幅度
 };
 
 /* ===================== 全局 ===================== */
@@ -256,6 +263,9 @@ static void start_macro(macro_t *m) {
     next_move_left = session_first_left;
     session_first_left = !session_first_left;
 
+    /* 时间模式：从启动起算，45~60 分钟后第一次挪步 */
+    m->next_move_at = timer_read32() + rand_range(m->move_time_min_s, m->move_time_max_s) * 1000UL;
+
     m_press(m);
 }
 
@@ -274,7 +284,13 @@ static void m_scan(macro_t *m, uint32_t now) {
                 unregister_code(m->key);
                 m->count++;
 
-                if (m->use_move && m->count >= m->move_target) {
+                bool want_move = false;
+                if (m->use_move) {
+                    want_move = m->move_by_time ? (now >= m->next_move_at)
+                                                : (m->count >= m->move_target);
+                }
+
+                if (want_move) {
                     // 等硬直结束再挪步
                     m->until = m->press_start + m->cd + rand_range(40, 120);
                     m->phase = PH_MOVE_WAIT;
@@ -297,6 +313,7 @@ static void m_scan(macro_t *m, uint32_t now) {
                 moves_done++;
                 m->count       = 0;
                 m->move_target = rand_range(m->move_every_min, m->move_every_max);
+                m->next_move_at = now + rand_range(m->move_time_min_s, m->move_time_max_s) * 1000UL;
 
                 /* 到次数了就回中一次，否则继续打 */
                 if (m->use_move && moves_done >= recenter_every && start_recenter(m, now)) {
