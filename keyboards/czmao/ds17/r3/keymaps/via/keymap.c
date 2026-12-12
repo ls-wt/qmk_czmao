@@ -1,19 +1,25 @@
 // ============================================================
-//  CZMAO DS17 R3（右手版）· 双宏 v8
+//  CZMAO DS17 R3（右手版）· 三宏 v26
 //
 //  放置位置：
 //    keyboards/czmao/ds17/r3/keymaps/via/keymap.c
 //
 //  ┌─────────────┬──────────────────┬──────────────────────────┐
 //  │  1 号宏     │ NumLock + 9      │ 攻击键 C，CD 2 秒        │
-//  │             │ NumLock + 3      │ 停止（两个宏都停）        │
+//  │             │ NumLock + 3      │ 停止（全部宏）            │
+//  │             │                  │ 12% 概率蓄力 0.7~1.6 秒   │
 //  │             │                  │ 每 15~20 次挪一步，左右交替  │
 //  ├─────────────┼──────────────────┼──────────────────────────┤
-//  │  2 号宏     │ NumLock + 8      │ 攻击键 F，CD 1 秒        │
+//  │  2 号宏     │ NumLock + 8      │ 攻击键 F，CD 1.5 秒      │
 //  │             │ NumLock + 8      │ 再按一次停止              │
+//  │             │                  │ 每 5~8 分钟挪一步         │
+//  ├─────────────┼──────────────────┼──────────────────────────┤
+//  │  3 号宏     │ NumLock + 7      │ 按住方向键边走边打 F      │
+//  │             │ NumLock + 7      │ 每 3~5 次 F 循环瞬移一次  │
+//  │             │                  │ 方向每 22~32 秒掉头（成对）│
 //  └─────────────┴──────────────────┴──────────────────────────┘
 //
-//  两个宏互斥：开一个会自动停掉另一个。
+//  三个宏互斥：开一个会自动停掉另外的。
 //  运行中按小键盘任何键 → 让路 0.5 秒，松手后自动恢复。
 // ============================================================
 #include QMK_KEYBOARD_H
@@ -22,7 +28,8 @@
 enum my_keycodes {
     MACRO1_TOGGLE = SAFE_RANGE,  // NumLock + 9
     MACRO2_TOGGLE,               // NumLock + 8
-    MACRO_STOP,                  // NumLock + 3，两个都停
+    MACRO3_TOGGLE,               // NumLock + 7
+    MACRO_STOP,                  // NumLock + 3，全部停
 };
 
 /* ===================== 随机 ===================== */
@@ -59,6 +66,9 @@ typedef struct {
     uint32_t slow_max;
     uint32_t press_min;      // 按下时长
     uint32_t press_max;
+    uint8_t  charge_prob;    // 蓄力（长按）概率(%)
+    uint32_t charge_min;     // 蓄力时长区间
+    uint32_t charge_max;
     uint8_t  skip_prob;      // 漏一拍概率
     uint32_t skip_min;       // 漏拍时额外等待
     uint32_t skip_max;
@@ -94,6 +104,8 @@ static macro_t m1 = {
     .fast_min = 100, .fast_max = 200,        //   快：CD 后 100~200ms
     .slow_min = 200, .slow_max = 600,        //   慢：200~600ms
     .press_min = 120, .press_max = 320,
+    .charge_prob = 12,                       // 12% 概率蓄力长按
+    .charge_min = 700, .charge_max = 1600,   // 长按 0.7~1.6 秒
     .skip_prob = 4, .skip_min = 1200, .skip_max = 2600,
     .long_tail_prob = 5,                     // 5% 概率慢半拍
     .long_tail_min = 200, .long_tail_max = 500,
@@ -102,19 +114,19 @@ static macro_t m1 = {
     .move_ms_min = 60, .move_ms_max = 105,
 };
 
-/* ---- 2 号宏：F / 1 秒 CD / 每 45~60 分钟挪一步 ---- */
+/* ---- 2 号宏：F / 1.5 秒 CD / 每 5~8 分钟挪一步 ---- */
 static macro_t m2 = {
     .key = KC_F,
-    .cd = 1000,
+    .cd = 1500,
     .fast_prob = 80,                         // 80% 快反应
-    .fast_min = 50,  .fast_max = 150,        //   快：50~150ms
-    .slow_min = 150, .slow_max = 500,        //   慢：150~500ms
+    .fast_min = 30,  .fast_max = 150,        //   快：30~150ms
+    .slow_min = 150, .slow_max = 1000,       //   慢：150~1000ms
     .press_min = 40,  .press_max = 90,
     .skip_prob = 3, .skip_min = 200, .skip_max = 500,
     .use_move = true,
     .move_by_time = true,
-    .move_time_min_s = 1800, .move_time_max_s = 2700,  // 30~45 分钟挪一次
-    .move_ms_min = 75, .move_ms_max = 131,   // 1.25 倍于 1 号宏
+    .move_time_min_s = 300, .move_time_max_s = 480,  // 5~8 分钟挪一次
+    .move_ms_min = 60, .move_ms_max = 105,   // 与 1 号宏相同
 };
 
 /* ===================== 全局 ===================== */
@@ -189,15 +201,29 @@ static void m_schedule(macro_t *m) {
     } else if ((rnd16() % 100) < m->long_tail_prob) {
         delay += rand_range(m->long_tail_min, m->long_tail_max);
     }
-    m->next_press = base + delay;
+
+    uint32_t next = base + delay;
+
+    /* 蓄力长按时，下一次按下不能早于"松开之后" */
+    uint32_t after_release = m->until + rand_range(60, 180);
+    if (next < after_release) {
+        next = after_release;
+    }
+
+    m->next_press = next;
     m->phase      = PH_WAIT;
 }
 
 static void m_press(macro_t *m) {
     register_code(m->key);
     m->press_start = timer_read32();
-    m->until       = m->press_start + rand_range(m->press_min, m->press_max);
-    m->phase       = PH_PRESS;
+
+    uint32_t hold = rand_range(m->press_min, m->press_max);
+    if (m->charge_prob && (rnd16() % 100) < m->charge_prob) {
+        hold = rand_range(m->charge_min, m->charge_max);   // 蓄力长按
+    }
+    m->until = m->press_start + hold;
+    m->phase = PH_PRESS;
 }
 
 /* 方案 B：一次挪步只走一个方向，左右逐次交替；
@@ -247,9 +273,12 @@ static bool start_recenter(macro_t *m, uint32_t now) {
     return true;
 }
 
+static void m3_stop(void);   /* 3 号宏，定义在后面 */
+
 static void stop_all(void) {
     m_stop(&m1);
     m_stop(&m2);
+    m3_stop();
 }
 
 static void start_macro(macro_t *m) {
@@ -341,11 +370,267 @@ static void m_scan(macro_t *m, uint32_t now) {
     }
 }
 
+/* ===================== 3 号宏：边走边输出 + 瞬移 ===================== */
+/* 逻辑：
+     · 按住方向键（左/右）持续 D 秒，**左右成对等时长**，保证回到原点
+     · 同时按住 F 3~4.3 秒（双峰）→ 松开 0.5~1.2 秒（双峰）→ 再按住，循环
+     · 每 3~5 次 F 循环，在空档里延迟 100~400ms 点一下 D（瞬移）
+     · 方向到期：先松 F → 等 100~300ms → 松方向 → 停 0.5~1 秒
+       （20% 概率再多停 0.6~1.5 秒）→ 换向 → 等 150~400ms → 再按 F
+*/
+typedef enum {
+    M3_OFF = 0,
+    M3_RUN,          // 方向 + F 循环中
+    M3_REL_F,        // 已松 F，等一会儿再松方向
+    M3_SWITCH_WAIT,  // 松方向后的停顿
+    M3_PRESS_F,      // 方向已换好，等一会儿再按 F
+} m3_phase_t;
+
+typedef enum {
+    M3_D_NONE = 0,
+    M3_D_WAIT,   // 等到达预定时刻再按
+    M3_D_HOLD,   // 正按着 D
+} m3_d_state_t;
+
+static m3_phase_t   m3_phase          = M3_OFF;
+static bool         m3_left           = true;
+static uint32_t     m3_dir_until      = 0;
+static uint32_t     m3_dir_ms         = 0;   // 当前方向本次使用的时长
+static uint32_t     m3_pending_dir_ms = 0;   // 反方向要用的时长（配对）
+static bool         m3_f_held         = false;
+static uint32_t     m3_f_until        = 0;
+static uint32_t     m3_f_pause_until  = 0;
+static uint8_t      m3_f_cycles       = 0;
+static uint8_t      m3_f_target       = 4;
+static m3_d_state_t m3_d_state        = M3_D_NONE;
+static uint32_t     m3_d_at           = 0;
+static uint32_t     m3_d_until        = 0;
+static bool         m3_paused         = false;
+static uint32_t     m3_step_until     = 0;
+
+/* 方向键"心跳"：定期松开几十毫秒再按下，防止客户端长按失步导致走不动 */
+static uint32_t     m3_hb_at          = 0;
+static uint32_t     m3_hb_until       = 0;
+static bool         m3_hb_active      = false;
+/* 跨会话保留方向：每次启动轮流从左/右开始，避免总是只走一边 */
+static bool         m3_next_start_left = true;
+
+/* 方向持续时长：左右成对，先左后右用同一个值 */
+static uint32_t m3_dir_duration(void) {
+    return rand_range(22000, 32000);
+}
+
+/* F 按住时长：双峰 */
+static uint32_t m3_f_hold(void) {
+    return ((rnd16() % 100) < 85) ? rand_range(3000, 3600) : rand_range(3600, 4300);
+}
+
+/* F 松开时长：双峰 */
+static uint32_t m3_f_pause(void) {
+    return ((rnd16() % 100) < 80) ? rand_range(500, 800) : rand_range(800, 1200);
+}
+
+static void m3_release_all(void) {
+    unregister_code(KC_LEFT);
+    unregister_code(KC_RIGHT);
+    unregister_code(KC_F);
+    unregister_code(KC_D);
+    m3_f_held    = false;
+    m3_d_state   = M3_D_NONE;
+    m3_hb_active = false;
+}
+
+static void m3_stop(void) {
+    m3_release_all();
+    m3_phase  = M3_OFF;
+    m3_paused = false;
+}
+
+static void m3_press_f(uint32_t now) {
+    register_code(KC_F);
+    m3_f_held  = true;
+    m3_f_until = now + m3_f_hold();
+}
+
+/* 按下方向键并安排下一次心跳 */
+static void m3_press_dir(uint32_t now) {
+    register_code(m3_left ? KC_LEFT : KC_RIGHT);
+    m3_hb_active = false;
+    m3_hb_at     = now + rand_range(2500, 5000);
+}
+
+static void m3_start(void) {
+    stop_all();
+
+    uint32_t now = timer_read32();
+    m3_phase      = M3_RUN;
+    m3_paused     = false;
+    m3_left       = m3_next_start_left;       // 每次启动轮流左/右
+    m3_next_start_left = !m3_next_start_left;
+    m3_f_cycles   = 0;
+    m3_f_target   = (uint8_t)rand_range(3, 5);
+    m3_d_state    = M3_D_NONE;
+    m3_dir_ms     = m3_dir_duration();
+    m3_pending_dir_ms = m3_dir_ms;
+
+    m3_press_dir(now);
+    m3_dir_until = now + m3_dir_ms;
+    m3_press_f(now);
+    suspend_until = 0;
+}
+
+static void m3_scan(uint32_t now) {
+    if (m3_phase == M3_OFF) return;
+
+    /* 用户在用键盘 → 让路 */
+    if (now < suspend_until) {
+        m3_release_all();
+        m3_paused = true;
+        return;
+    }
+
+    /* 让路结束 → 从当前方向重新开始（重新计时，不沿用旧进度） */
+    if (m3_paused) {
+        m3_paused   = false;
+        m3_f_cycles = 0;
+        m3_f_target = (uint8_t)rand_range(3, 5);
+        m3_dir_ms   = m3_dir_duration();
+        m3_pending_dir_ms = m3_dir_ms;
+        m3_press_dir(now);
+        m3_dir_until = now + m3_dir_ms;
+        m3_press_f(now);
+        m3_phase = M3_RUN;
+        return;
+    }
+
+    switch (m3_phase) {
+        case M3_RUN:
+            /* ① 方向到期：先松 F，等一下再松方向 */
+            if (now >= m3_dir_until) {
+                if (m3_f_held) {
+                    unregister_code(KC_F);
+                    m3_f_held = false;
+                }
+                if (m3_d_state == M3_D_HOLD) unregister_code(KC_D);
+                m3_d_state   = M3_D_NONE;
+                m3_hb_active = false;
+                m3_step_until = now + rand_range(100, 300);
+                m3_phase     = M3_REL_F;
+                return;
+            }
+
+            /* ①.5 方向键心跳：定期松开 50~120ms 再按下，防止长按失步 */
+            if (m3_hb_active) {
+                if (now >= m3_hb_until) {
+                    register_code(m3_left ? KC_LEFT : KC_RIGHT);
+                    m3_hb_active = false;
+                    m3_hb_at     = now + rand_range(2500, 5000);
+                }
+                return;
+            }
+            if (now >= m3_hb_at) {
+                unregister_code(m3_left ? KC_LEFT : KC_RIGHT);
+                m3_hb_active = true;
+                m3_hb_until  = now + rand_range(50, 120);
+                return;
+            }
+
+            /* ② D 瞬移的延时触发与收尾 */
+            if (m3_d_state == M3_D_WAIT) {
+                if (now >= m3_d_at) {
+                    register_code(KC_D);
+                    m3_d_state = M3_D_HOLD;
+                    m3_d_until = now + rand_range(60, 120);
+                }
+                return;
+            }
+            if (m3_d_state == M3_D_HOLD) {
+                if (now >= m3_d_until) {
+                    unregister_code(KC_D);
+                    m3_d_state = M3_D_NONE;
+                }
+                return;
+            }
+
+            /* ③ F 按住中 → 到时间松开 */
+            if (m3_f_held) {
+                if (now >= m3_f_until) {
+                    unregister_code(KC_F);
+                    m3_f_held = false;
+                    m3_f_cycles++;
+                    m3_f_pause_until = now + m3_f_pause();
+
+                    if (m3_f_cycles >= m3_f_target) {
+                        /* 到 3~5 次：延迟 100~400ms 后点一下 D */
+                        m3_d_state  = M3_D_WAIT;
+                        m3_d_at     = now + rand_range(100, 400);
+                        m3_f_cycles = 0;
+                        m3_f_target = (uint8_t)rand_range(3, 5);
+                    }
+                }
+                return;
+            }
+
+            /* ④ F 停顿结束 → 重新按住 */
+            if (now >= m3_f_pause_until) {
+                m3_press_f(now);
+            }
+            break;
+
+        case M3_REL_F:
+            /* F 已松开，停顿后松掉方向 */
+            if (now >= m3_step_until) {
+                unregister_code(KC_LEFT);
+                unregister_code(KC_RIGHT);
+                m3_step_until = now + rand_range(500, 1000);
+                if ((rnd16() % 100) < 20) {
+                    m3_step_until += rand_range(600, 1500);   // 偶尔多停一会儿
+                }
+                m3_phase = M3_SWITCH_WAIT;
+            }
+            break;
+
+        case M3_SWITCH_WAIT:
+            /* 停够了 → 换方向。若将向右，则用与上一步相等的时长 */
+            if (now >= m3_step_until) {
+                m3_left = !m3_left;
+                if (!m3_left) {
+                    m3_dir_ms = m3_pending_dir_ms;      // 右：与刚才左等长
+                } else {
+                    m3_dir_ms = m3_dir_duration();      // 左：开始新的一对
+                    m3_pending_dir_ms = m3_dir_ms;
+                }
+                register_code(m3_left ? KC_LEFT : KC_RIGHT);
+                m3_hb_active  = false;
+                m3_hb_at      = now + rand_range(2500, 5000);
+                m3_dir_until  = now + m3_dir_ms;
+                m3_step_until = now + rand_range(150, 400);
+                m3_phase      = M3_PRESS_F;
+            }
+            break;
+
+        case M3_PRESS_F:
+            /* 方向按好后再起手按 F */
+            if (now >= m3_step_until) {
+                m3_f_cycles = 0;
+                m3_f_target = (uint8_t)rand_range(3, 5);
+                m3_press_f(now);
+                m3_phase = M3_RUN;
+            }
+            break;
+
+        default:
+            m3_phase = M3_OFF;
+            break;
+    }
+}
+
 /* ===================== 主循环 ===================== */
 void matrix_scan_user(void) {
     uint32_t now = timer_read32();
     m_scan(&m1, now);
     m_scan(&m2, now);
+    m3_scan(now);
 }
 
 /* ===================== 键位表 ===================== */
@@ -363,7 +648,7 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
     ),
     [1] = LAYOUT_numberpad_5x4(
         KC_TRNS, KC_NUM,  MO(2),   KC_CALC,
-        KC_HOME, MACRO2_TOGGLE, MACRO1_TOGGLE,
+        MACRO3_TOGGLE, MACRO2_TOGGLE, MACRO1_TOGGLE,
         KC_LEFT, KC_TRNS, KC_RGHT, KC_TRNS,
         KC_END,  KC_DOWN, MACRO_STOP,
         KC_LSFT,          KC_RSFT, KC_N
@@ -433,14 +718,25 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
             suspend_until = timer_read32() + 200;
             return false;
         }
+        if (keycode == MACRO3_TOGGLE) {
+            if (m3_phase != M3_OFF) {
+                m3_stop();
+            } else {
+                m3_start();
+            }
+            suspend_until = timer_read32() + 200;
+            return false;
+        }
         if (keycode == MACRO_STOP) {
             stop_all();
             suspend_until = timer_read32() + 200;
             return false;
         }
-        if (m1.on || m2.on) {
+        if (m1.on || m2.on || m3_phase != M3_OFF) {
             m_release(&m1);
             m_release(&m2);
+            m3_release_all();
+            m3_paused     = true;
             suspend_until = timer_read32() + 500;
         }
     } else if ((m1.on || m2.on) && suspend_until && timer_read32() >= suspend_until) {
@@ -480,7 +776,7 @@ bool rgb_matrix_indicators_user(void) {
         rgb_matrix_set_color(0, 255, 255, 255);
     }
 
-    if (m1.on || m2.on) {
+    if (m1.on || m2.on || m3_phase != M3_OFF) {
         for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; i++) {
             rgb_matrix_set_color(i, 60, 25, 0);
         }
