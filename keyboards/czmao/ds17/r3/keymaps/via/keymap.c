@@ -15,8 +15,8 @@
 //  │             │                  │ 每 5~8 分钟挪一步         │
 //  ├─────────────┼──────────────────┼──────────────────────────┤
 //  │  3 号宏     │ NumLock + 7      │ 瞬移移动 + F 输出循环     │
-//  │             │ NumLock + 7      │ 移动1次 + 打 F 5~8 秒     │
-//  │             │                  │ 连续 5~7 轮后换方向       │
+//  │             │ NumLock + 7      │ 移动1次 + 打 F 3~6 秒     │
+//  │             │                  │ 连续 10~14 轮后换方向     │
 //  └─────────────┴──────────────────┴──────────────────────────┘
 //
 //  三个宏互斥：开一个会自动停掉另外的。
@@ -395,12 +395,32 @@ static bool       m3_paused         = false;
 static bool       m3_next_start_left = true;  // 跨启动轮流左/右
 
 static uint8_t m3_big_cycles(void) {
-    return (uint8_t)rand_range(5, 7);
+    return (uint8_t)rand_range(10, 14);   // 每个方向做 10~14 个大循环
 }
 
-/* F 按住时长：双峰，5~8 秒 */
+/* F 按住时长：双峰，3~6 秒 */
 static uint32_t m3_f_hold(void) {
-    return ((rnd16() % 100) < 80) ? rand_range(5000, 6500) : rand_range(6500, 8000);
+    return ((rnd16() % 100) < 80) ? rand_range(3000, 4500) : rand_range(4500, 6000);
+}
+
+/* 按住方向键多久再瞬移：多数短促，偶尔拖一点 */
+static uint32_t m3_move_hold(void) {
+    return ((rnd16() % 100) < 80) ? rand_range(150, 300) : rand_range(300, 550);
+}
+
+/* D 按下时长：多数短，偶尔按久一点 */
+static uint32_t m3_d_hold(void) {
+    return ((rnd16() % 100) < 70) ? rand_range(60, 110) : rand_range(110, 200);
+}
+
+/* 移动后的停顿 */
+static uint32_t m3_move_gap(void) {
+    return ((rnd16() % 100) < 75) ? rand_range(150, 400) : rand_range(400, 800);
+}
+
+/* F 松开后的停顿 */
+static uint32_t m3_f_gap(void) {
+    return ((rnd16() % 100) < 75) ? rand_range(300, 700) : rand_range(700, 1500);
 }
 
 static void m3_release_all(void) {
@@ -419,8 +439,19 @@ static void m3_stop(void) {
 /* 开始一次移动循环：先按住方向键 */
 static void m3_begin_move(uint32_t now) {
     register_code(m3_left ? KC_LEFT : KC_RIGHT);
-    m3_until = now + rand_range(150, 400);   // 先走一小段，再瞬移
+    m3_until = now + m3_move_hold();   // 先走一小段，再瞬移
     m3_phase = M3_MOVE_HOLD;
+}
+
+/* 进入下一个大循环
+   —— 6% 概率这次"偷懒"不移动，直接准备输出（更像人偶尔的停顿） */
+static void m3_next_cycle(uint32_t now) {
+    if ((rnd16() % 100) < 6) {
+        m3_until = now + rand_range(200, 600);
+        m3_phase = M3_MOVE_GAP;      // 跳过移动，直接去输出
+        return;
+    }
+    m3_begin_move(now);
 }
 
 static void m3_start(void) {
@@ -459,7 +490,7 @@ static void m3_scan(uint32_t now) {
             /* 方向按住一小段后，点一下 D 瞬移 */
             if (now >= m3_until) {
                 register_code(KC_D);
-                m3_until = now + rand_range(60, 150);
+                m3_until = now + m3_d_hold();
                 m3_phase = M3_D_HOLD;
             }
             break;
@@ -470,7 +501,7 @@ static void m3_scan(uint32_t now) {
                 unregister_code(KC_D);
                 unregister_code(KC_LEFT);
                 unregister_code(KC_RIGHT);
-                m3_until = now + rand_range(150, 500);
+                m3_until = now + m3_move_gap();
                 m3_phase = M3_MOVE_GAP;
             }
             break;
@@ -489,7 +520,7 @@ static void m3_scan(uint32_t now) {
             if (now >= m3_until) {
                 unregister_code(KC_F);
                 m3_big_count++;
-                m3_until = now + rand_range(300, 800);
+                m3_until = now + m3_f_gap();
                 m3_phase = M3_F_GAP;
             }
             break;
@@ -497,21 +528,24 @@ static void m3_scan(uint32_t now) {
         case M3_F_GAP:
             if (now >= m3_until) {
                 if (m3_big_count >= m3_big_target) {
-                    /* 够数了：换方向，停一会儿再开始 */
+                    /* 够数了：换方向，停一会儿再开始（20% 多停一会儿） */
                     m3_big_count  = 0;
                     m3_big_target = m3_big_cycles();
                     m3_left       = !m3_left;
                     m3_until      = now + rand_range(400, 900);
+                    if ((rnd16() % 100) < 20) {
+                        m3_until += rand_range(700, 1800);
+                    }
                     m3_phase      = M3_SWITCH_GAP;
                 } else {
-                    m3_begin_move(now);
+                    m3_next_cycle(now);
                 }
             }
             break;
 
         case M3_SWITCH_GAP:
             if (now >= m3_until) {
-                m3_begin_move(now);
+                m3_next_cycle(now);
             }
             break;
 
