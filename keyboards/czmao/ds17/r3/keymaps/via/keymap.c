@@ -15,8 +15,8 @@
 //  │             │                  │ 每 5~8 分钟挪一步         │
 //  ├─────────────┼──────────────────┼──────────────────────────┤
 //  │  3 号宏     │ NumLock + 7      │ 按住方向键边走边打 F      │
-//  │             │ NumLock + 7      │ 每 3~5 次 F 循环瞬移一次  │
-//  │             │                  │ 方向每 22~32 秒掉头（成对）│
+//  │             │ NumLock + 7      │ 每 1~3 次 F 循环瞬移一次  │
+//  │             │                  │ 方向每 22~28 秒掉头（成对）│
 //  └─────────────┴──────────────────┴──────────────────────────┘
 //
 //  三个宏互斥：开一个会自动停掉另外的。
@@ -417,12 +417,12 @@ static bool         m3_next_start_left = true;
 
 /* 方向持续时长：左右成对，先左后右用同一个值 */
 static uint32_t m3_dir_duration(void) {
-    return rand_range(22000, 32000);
+    return rand_range(22000, 28000);
 }
 
-/* F 按住时长：双峰 */
+/* F 按住时长：双峰，5~8 秒 */
 static uint32_t m3_f_hold(void) {
-    return ((rnd16() % 100) < 85) ? rand_range(3000, 3600) : rand_range(3600, 4300);
+    return ((rnd16() % 100) < 80) ? rand_range(5000, 6500) : rand_range(6500, 8000);
 }
 
 /* F 松开时长：双峰 */
@@ -468,7 +468,7 @@ static void m3_start(void) {
     m3_left       = m3_next_start_left;       // 每次启动轮流左/右
     m3_next_start_left = !m3_next_start_left;
     m3_f_cycles   = 0;
-    m3_f_target   = (uint8_t)rand_range(3, 5);
+    m3_f_target   = (uint8_t)rand_range(1, 3);
     m3_d_state    = M3_D_NONE;
     m3_dir_ms     = m3_dir_duration();
     m3_pending_dir_ms = m3_dir_ms;
@@ -493,7 +493,7 @@ static void m3_scan(uint32_t now) {
     if (m3_paused) {
         m3_paused   = false;
         m3_f_cycles = 0;
-        m3_f_target = (uint8_t)rand_range(3, 5);
+        m3_f_target = (uint8_t)rand_range(1, 3);
         m3_dir_ms   = m3_dir_duration();
         m3_pending_dir_ms = m3_dir_ms;
         m3_press_dir(now);
@@ -565,7 +565,7 @@ static void m3_scan(uint32_t now) {
                         m3_d_state  = M3_D_WAIT;
                         m3_d_at     = now + rand_range(100, 400);
                         m3_f_cycles = 0;
-                        m3_f_target = (uint8_t)rand_range(3, 5);
+                        m3_f_target = (uint8_t)rand_range(1, 3);
                     }
                 }
                 return;
@@ -613,7 +613,7 @@ static void m3_scan(uint32_t now) {
             /* 方向按好后再起手按 F */
             if (now >= m3_step_until) {
                 m3_f_cycles = 0;
-                m3_f_target = (uint8_t)rand_range(3, 5);
+                m3_f_target = (uint8_t)rand_range(1, 3);
                 m3_press_f(now);
                 m3_phase = M3_RUN;
             }
