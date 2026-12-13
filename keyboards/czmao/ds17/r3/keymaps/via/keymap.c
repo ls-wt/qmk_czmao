@@ -14,9 +14,9 @@
 //  │             │ NumLock + 8      │ 再按一次停止              │
 //  │             │                  │ 每 5~8 分钟挪一步         │
 //  ├─────────────┼──────────────────┼──────────────────────────┤
-//  │  3 号宏     │ NumLock + 7      │ 按住方向键边走边打 F      │
-//  │             │ NumLock + 7      │ 每 1~3 次 F 循环瞬移一次  │
-//  │             │                  │ 方向每 22~28 秒掉头（成对）│
+//  │  3 号宏     │ NumLock + 7      │ 瞬移移动 + F 输出循环     │
+//  │             │ NumLock + 7      │ 移动1次 + 打 F 5~8 秒     │
+//  │             │                  │ 连续 5~7 轮后换方向       │
 //  └─────────────┴──────────────────┴──────────────────────────┘
 //
 //  三个宏互斥：开一个会自动停掉另外的。
@@ -370,54 +370,32 @@ static void m_scan(macro_t *m, uint32_t now) {
     }
 }
 
-/* ===================== 3 号宏：边走边输出 + 瞬移 ===================== */
-/* 逻辑：
-     · 按住方向键（左/右）持续 D 秒，**左右成对等时长**，保证回到原点
-     · 同时按住 F 3~4.3 秒（双峰）→ 松开 0.5~1.2 秒（双峰）→ 再按住，循环
-     · 每 3~5 次 F 循环，在空档里延迟 100~400ms 点一下 D（瞬移）
-     · 方向到期：先松 F → 等 100~300ms → 松方向 → 停 0.5~1 秒
-       （20% 概率再多停 0.6~1.5 秒）→ 换向 → 等 150~400ms → 再按 F
+/* ===================== 3 号宏：瞬移移动 + F 输出 ===================== */
+/* 结构：
+     【移动循环】按住方向键 → 按一下 D（瞬移）→ 全部松开
+     【大循环】  移动循环 → 按住 F 输出 5~8 秒 → 松开
+     连续做 5~7 个大循环后，方向反转（左 ↔ 右），再继续 5~7 个。
 */
 typedef enum {
     M3_OFF = 0,
-    M3_RUN,          // 方向 + F 循环中
-    M3_REL_F,        // 已松 F，等一会儿再松方向
-    M3_SWITCH_WAIT,  // 松方向后的停顿
-    M3_PRESS_F,      // 方向已换好，等一会儿再按 F
+    M3_MOVE_HOLD,   // 按住方向键，等待按 D
+    M3_D_HOLD,      // 正按着 D
+    M3_MOVE_GAP,    // 移动完成后松手停顿
+    M3_F_HOLD,      // 按住 F 输出中
+    M3_F_GAP,       // F 松开后的停顿
+    M3_SWITCH_GAP,  // 换方向前的停顿
 } m3_phase_t;
 
-typedef enum {
-    M3_D_NONE = 0,
-    M3_D_WAIT,   // 等到达预定时刻再按
-    M3_D_HOLD,   // 正按着 D
-} m3_d_state_t;
+static m3_phase_t m3_phase          = M3_OFF;
+static bool       m3_left           = true;
+static uint32_t   m3_until          = 0;
+static uint8_t    m3_big_count      = 0;   // 当前方向已做了几个大循环
+static uint8_t    m3_big_target     = 5;   // 本轮目标 5~7 个
+static bool       m3_paused         = false;
+static bool       m3_next_start_left = true;  // 跨启动轮流左/右
 
-static m3_phase_t   m3_phase          = M3_OFF;
-static bool         m3_left           = true;
-static uint32_t     m3_dir_until      = 0;
-static uint32_t     m3_dir_ms         = 0;   // 当前方向本次使用的时长
-static uint32_t     m3_pending_dir_ms = 0;   // 反方向要用的时长（配对）
-static bool         m3_f_held         = false;
-static uint32_t     m3_f_until        = 0;
-static uint32_t     m3_f_pause_until  = 0;
-static uint8_t      m3_f_cycles       = 0;
-static uint8_t      m3_f_target       = 4;
-static m3_d_state_t m3_d_state        = M3_D_NONE;
-static uint32_t     m3_d_at           = 0;
-static uint32_t     m3_d_until        = 0;
-static bool         m3_paused         = false;
-static uint32_t     m3_step_until     = 0;
-
-/* 方向键"心跳"：定期松开几十毫秒再按下，防止客户端长按失步导致走不动 */
-static uint32_t     m3_hb_at          = 0;
-static uint32_t     m3_hb_until       = 0;
-static bool         m3_hb_active      = false;
-/* 跨会话保留方向：每次启动轮流从左/右开始，避免总是只走一边 */
-static bool         m3_next_start_left = true;
-
-/* 方向持续时长：左右成对，先左后右用同一个值 */
-static uint32_t m3_dir_duration(void) {
-    return rand_range(22000, 28000);
+static uint8_t m3_big_cycles(void) {
+    return (uint8_t)rand_range(5, 7);
 }
 
 /* F 按住时长：双峰，5~8 秒 */
@@ -425,19 +403,11 @@ static uint32_t m3_f_hold(void) {
     return ((rnd16() % 100) < 80) ? rand_range(5000, 6500) : rand_range(6500, 8000);
 }
 
-/* F 松开时长：双峰 */
-static uint32_t m3_f_pause(void) {
-    return ((rnd16() % 100) < 80) ? rand_range(500, 800) : rand_range(800, 1200);
-}
-
 static void m3_release_all(void) {
     unregister_code(KC_LEFT);
     unregister_code(KC_RIGHT);
     unregister_code(KC_F);
     unregister_code(KC_D);
-    m3_f_held    = false;
-    m3_d_state   = M3_D_NONE;
-    m3_hb_active = false;
 }
 
 static void m3_stop(void) {
@@ -446,176 +416,102 @@ static void m3_stop(void) {
     m3_paused = false;
 }
 
-static void m3_press_f(uint32_t now) {
-    register_code(KC_F);
-    m3_f_held  = true;
-    m3_f_until = now + m3_f_hold();
-}
-
-/* 按下方向键并安排下一次心跳 */
-static void m3_press_dir(uint32_t now) {
+/* 开始一次移动循环：先按住方向键 */
+static void m3_begin_move(uint32_t now) {
     register_code(m3_left ? KC_LEFT : KC_RIGHT);
-    m3_hb_active = false;
-    m3_hb_at     = now + rand_range(2500, 5000);
+    m3_until = now + rand_range(150, 400);   // 先走一小段，再瞬移
+    m3_phase = M3_MOVE_HOLD;
 }
 
 static void m3_start(void) {
     stop_all();
 
     uint32_t now = timer_read32();
-    m3_phase      = M3_RUN;
-    m3_paused     = false;
-    m3_left       = m3_next_start_left;       // 每次启动轮流左/右
+    m3_paused    = false;
+    m3_left      = m3_next_start_left;
     m3_next_start_left = !m3_next_start_left;
-    m3_f_cycles   = 0;
-    m3_f_target   = (uint8_t)rand_range(1, 3);
-    m3_d_state    = M3_D_NONE;
-    m3_dir_ms     = m3_dir_duration();
-    m3_pending_dir_ms = m3_dir_ms;
+    m3_big_count  = 0;
+    m3_big_target = m3_big_cycles();
 
-    m3_press_dir(now);
-    m3_dir_until = now + m3_dir_ms;
-    m3_press_f(now);
+    m3_begin_move(now);
     suspend_until = 0;
 }
 
 static void m3_scan(uint32_t now) {
     if (m3_phase == M3_OFF) return;
 
-    /* 用户在用键盘 → 让路 */
+    /* 用户在用键盘 → 让路，并从下一个大循环重新开始 */
     if (now < suspend_until) {
         m3_release_all();
         m3_paused = true;
         return;
     }
-
-    /* 让路结束 → 从当前方向重新开始（重新计时，不沿用旧进度） */
     if (m3_paused) {
-        m3_paused   = false;
-        m3_f_cycles = 0;
-        m3_f_target = (uint8_t)rand_range(1, 3);
-        m3_dir_ms   = m3_dir_duration();
-        m3_pending_dir_ms = m3_dir_ms;
-        m3_press_dir(now);
-        m3_dir_until = now + m3_dir_ms;
-        m3_press_f(now);
-        m3_phase = M3_RUN;
+        m3_paused     = false;
+        m3_big_count  = 0;
+        m3_big_target = m3_big_cycles();
+        m3_begin_move(now);
         return;
     }
 
     switch (m3_phase) {
-        case M3_RUN:
-            /* ① 方向到期：先松 F，等一下再松方向 */
-            if (now >= m3_dir_until) {
-                if (m3_f_held) {
-                    unregister_code(KC_F);
-                    m3_f_held = false;
-                }
-                if (m3_d_state == M3_D_HOLD) unregister_code(KC_D);
-                m3_d_state   = M3_D_NONE;
-                m3_hb_active = false;
-                m3_step_until = now + rand_range(100, 300);
-                m3_phase     = M3_REL_F;
-                return;
-            }
-
-            /* ①.5 方向键心跳：定期松开 50~120ms 再按下，防止长按失步 */
-            if (m3_hb_active) {
-                if (now >= m3_hb_until) {
-                    register_code(m3_left ? KC_LEFT : KC_RIGHT);
-                    m3_hb_active = false;
-                    m3_hb_at     = now + rand_range(2500, 5000);
-                }
-                return;
-            }
-            if (now >= m3_hb_at) {
-                unregister_code(m3_left ? KC_LEFT : KC_RIGHT);
-                m3_hb_active = true;
-                m3_hb_until  = now + rand_range(50, 120);
-                return;
-            }
-
-            /* ② D 瞬移的延时触发与收尾 */
-            if (m3_d_state == M3_D_WAIT) {
-                if (now >= m3_d_at) {
-                    register_code(KC_D);
-                    m3_d_state = M3_D_HOLD;
-                    m3_d_until = now + rand_range(60, 120);
-                }
-                return;
-            }
-            if (m3_d_state == M3_D_HOLD) {
-                if (now >= m3_d_until) {
-                    unregister_code(KC_D);
-                    m3_d_state = M3_D_NONE;
-                }
-                return;
-            }
-
-            /* ③ F 按住中 → 到时间松开 */
-            if (m3_f_held) {
-                if (now >= m3_f_until) {
-                    unregister_code(KC_F);
-                    m3_f_held = false;
-                    m3_f_cycles++;
-                    m3_f_pause_until = now + m3_f_pause();
-
-                    if (m3_f_cycles >= m3_f_target) {
-                        /* 到 3~5 次：延迟 100~400ms 后点一下 D */
-                        m3_d_state  = M3_D_WAIT;
-                        m3_d_at     = now + rand_range(100, 400);
-                        m3_f_cycles = 0;
-                        m3_f_target = (uint8_t)rand_range(1, 3);
-                    }
-                }
-                return;
-            }
-
-            /* ④ F 停顿结束 → 重新按住 */
-            if (now >= m3_f_pause_until) {
-                m3_press_f(now);
+        case M3_MOVE_HOLD:
+            /* 方向按住一小段后，点一下 D 瞬移 */
+            if (now >= m3_until) {
+                register_code(KC_D);
+                m3_until = now + rand_range(60, 150);
+                m3_phase = M3_D_HOLD;
             }
             break;
 
-        case M3_REL_F:
-            /* F 已松开，停顿后松掉方向 */
-            if (now >= m3_step_until) {
+        case M3_D_HOLD:
+            /* 松开 D 和方向键 —— 一个移动循环结束 */
+            if (now >= m3_until) {
+                unregister_code(KC_D);
                 unregister_code(KC_LEFT);
                 unregister_code(KC_RIGHT);
-                m3_step_until = now + rand_range(500, 1000);
-                if ((rnd16() % 100) < 20) {
-                    m3_step_until += rand_range(600, 1500);   // 偶尔多停一会儿
-                }
-                m3_phase = M3_SWITCH_WAIT;
+                m3_until = now + rand_range(150, 500);
+                m3_phase = M3_MOVE_GAP;
             }
             break;
 
-        case M3_SWITCH_WAIT:
-            /* 停够了 → 换方向。若将向右，则用与上一步相等的时长 */
-            if (now >= m3_step_until) {
-                m3_left = !m3_left;
-                if (!m3_left) {
-                    m3_dir_ms = m3_pending_dir_ms;      // 右：与刚才左等长
+        case M3_MOVE_GAP:
+            /* 停一下，开始按 F 输出 */
+            if (now >= m3_until) {
+                register_code(KC_F);
+                m3_until = now + m3_f_hold();
+                m3_phase = M3_F_HOLD;
+            }
+            break;
+
+        case M3_F_HOLD:
+            /* 输出满 5~8 秒后松开，一个大循环结束 */
+            if (now >= m3_until) {
+                unregister_code(KC_F);
+                m3_big_count++;
+                m3_until = now + rand_range(300, 800);
+                m3_phase = M3_F_GAP;
+            }
+            break;
+
+        case M3_F_GAP:
+            if (now >= m3_until) {
+                if (m3_big_count >= m3_big_target) {
+                    /* 够数了：换方向，停一会儿再开始 */
+                    m3_big_count  = 0;
+                    m3_big_target = m3_big_cycles();
+                    m3_left       = !m3_left;
+                    m3_until      = now + rand_range(400, 900);
+                    m3_phase      = M3_SWITCH_GAP;
                 } else {
-                    m3_dir_ms = m3_dir_duration();      // 左：开始新的一对
-                    m3_pending_dir_ms = m3_dir_ms;
+                    m3_begin_move(now);
                 }
-                register_code(m3_left ? KC_LEFT : KC_RIGHT);
-                m3_hb_active  = false;
-                m3_hb_at      = now + rand_range(2500, 5000);
-                m3_dir_until  = now + m3_dir_ms;
-                m3_step_until = now + rand_range(150, 400);
-                m3_phase      = M3_PRESS_F;
             }
             break;
 
-        case M3_PRESS_F:
-            /* 方向按好后再起手按 F */
-            if (now >= m3_step_until) {
-                m3_f_cycles = 0;
-                m3_f_target = (uint8_t)rand_range(1, 3);
-                m3_press_f(now);
-                m3_phase = M3_RUN;
+        case M3_SWITCH_GAP:
+            if (now >= m3_until) {
+                m3_begin_move(now);
             }
             break;
 
